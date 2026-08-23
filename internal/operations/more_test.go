@@ -12,7 +12,7 @@ func TestCapacityAndNames(t *testing.T) {
 	if !operations.Full(10, 10) || operations.Full(0, 0) {
 		t.Fatal("full wrong")
 	}
-	if operations.NormalizeCode(" lot-1 ") != "ROBOT-1" {
+	if operations.NormalizeCode(" lot-1 ") != "LOT-1" {
 		t.Fatal("code normalization wrong")
 	}
 	if operations.NormalizeName("  Lot   One ") != "Lot One" {
