@@ -51,18 +51,10 @@ func (w OutboxWorker) tick(ctx context.Context, now time.Time) {
 		return
 	}
 	for _, job := range jobs {
-		reservationEvent := job.Topic == "reservation.created"
-		if reservationEvent {
-			if markErr := w.Repo.MarkDone(ctx, job.ID, w.WorkerID, now); markErr != nil {
-				w.log("mark outbox job complete", markErr)
-			}
-		}
 		err = w.Handle(ctx, job)
 		if err == nil {
-			if !reservationEvent {
-				if markErr := w.Repo.MarkDone(ctx, job.ID, w.WorkerID, now); markErr != nil {
-					w.log("mark outbox job complete", markErr)
-				}
+			if markErr := w.Repo.MarkDone(ctx, job.ID, w.WorkerID, now); markErr != nil {
+				w.log("mark outbox job complete", markErr)
 			}
 			continue
 		}

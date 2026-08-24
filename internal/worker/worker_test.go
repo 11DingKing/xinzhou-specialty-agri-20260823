@@ -115,3 +115,85 @@ func TestOutboxWorkerRecordsPermanentFailure(t *testing.T) {
 		t.Fatalf("terminal_at=%v attempts=%d", terminalAt, attempts)
 	}
 }
+
+func TestOutboxWorkerReservationFailureRetries(t *testing.T) {
+	database := testutil.Open(t)
+	repo := repository.OutboxRepository{DB: database.SQL}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	tx, err := database.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Enqueue(ctx, tx, domain.OutboxJob{ID: "resv-1", Topic: "reservation.created", Payload: "resv-1", AvailableAt: now, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	workerInstance := worker.OutboxWorker{
+		Repo:        repo,
+		Interval:    time.Millisecond,
+		Lease:       time.Second,
+		WorkerID:    "resv-worker",
+		Logger:      logger,
+		MaxAttempts: 1,
+		Handle: func(context.Context, domain.OutboxJob) error {
+			return errors.New("downstream action failed")
+		},
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	workerInstance.Run(runCtx)
+	var processedAt *string
+	var terminalAt *string
+	var attempts int
+	if err := database.SQL.QueryRow("SELECT processed_at, terminal_at, attempts FROM outbox_jobs WHERE id='resv-1'").Scan(&processedAt, &terminalAt, &attempts); err != nil {
+		t.Fatal(err)
+	}
+	if processedAt != nil {
+		t.Fatalf("reservation job marked done on failure: processed_at=%v", processedAt)
+	}
+	if terminalAt == nil || attempts != 1 {
+		t.Fatalf("expected terminal failure, got terminal_at=%v attempts=%d", terminalAt, attempts)
+	}
+}
+
+func TestOutboxWorkerReservationSuccessMarkedDone(t *testing.T) {
+	database := testutil.Open(t)
+	repo := repository.OutboxRepository{DB: database.SQL}
+	ctx := context.Background()
+	now := time.Now().UTC()
+	tx, err := database.SQL.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Enqueue(ctx, tx, domain.OutboxJob{ID: "resv-ok", Topic: "reservation.created", Payload: "{}", AvailableAt: now, CreatedAt: now}); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	workerInstance := worker.OutboxWorker{
+		Repo:        repo,
+		Interval:    time.Millisecond,
+		Lease:       time.Second,
+		WorkerID:    "resv-worker",
+		Logger:      logger,
+		MaxAttempts: 3,
+		Handle:      worker.JSONHandler(logger),
+	}
+	runCtx, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
+	defer cancel()
+	workerInstance.Run(runCtx)
+	var processedAt *string
+	var terminalAt *string
+	if err := database.SQL.QueryRow("SELECT processed_at, terminal_at FROM outbox_jobs WHERE id='resv-ok'").Scan(&processedAt, &terminalAt); err != nil {
+		t.Fatal(err)
+	}
+	if processedAt == nil || terminalAt != nil {
+		t.Fatalf("expected successful completion, processed_at=%v terminal_at=%v", processedAt, terminalAt)
+	}
+}
